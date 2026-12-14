@@ -1,0 +1,28 @@
+#!/bin/bash
+# Run after installing into ~/.local.
+set -euo pipefail
+export PATH="$HOME/.local/bin:/usr/share/omarchy/bin:$PATH"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+root="$HOME/.config/omarchy"
+mkdir -p "$root/extensions" "$root/plugins"
+cp -R "$HOME/.local/share/omarchy-cam/alex.cam" "$root/plugins/"
+python3 - "$root/extensions/omarchy-menu.jsonc" <<'PY'
+import pathlib, shutil, sys, time
+p = pathlib.Path(sys.argv[1])
+s = p.read_text() if p.exists() else '{}'
+if '"trigger.share.camera"' not in s:
+    assert s.strip().startswith('{')
+    if p.exists():
+        shutil.copy2(p,p.with_suffix(".jsonc.backup-"+str(time.time_ns())))
+    block = '''
+  "trigger.share.camera": {"label":"Camera","icon":"󰄀"},
+  "trigger.share.camera.view": {"label":"Watch","action":"~/.local/bin/omarchy-cam watch"},
+  "trigger.share.camera.audio": {"label":"Listen","action":"~/.local/bin/omarchy-cam listen"},
+  "trigger.share.camera.both": {"label":"Watch and listen","action":"~/.local/bin/omarchy-cam watch --audio"},
+  "trigger.share.camera.home": {"label":"Home camera","action":"~/.local/bin/omarchy-cam home"},
+'''
+    p.write_text(s.replace('{','{'+block,1))
+PY
+omarchy-shell shell rescanPlugins >/dev/null
+omarchy plugin enable alex.cam --section right

@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "alex.cam",
+  "name": "Omarchy Cam",
+  "version": "0.1.0",
+  "author": "a-polle",
+  "description": "Home camera status and controls",
+  "kinds": ["bar-widget"],
+  "entryPoints": {"barWidget": "BarWidget.qml"},
+  "barWidget": {"displayName": "Omarchy Cam", "description": "Show home camera status", "category": "Tools", "allowMultiple": false, "defaultSection": "right"}
+}

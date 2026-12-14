@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Omarchy Cam
+Comment=View live cameras and listen over SSH
+Exec=omarchy-cam
+Icon=omarchy-cam
+Terminal=false
+Categories=AudioVideo;Video;
+StartupWMClass=omarchy-cam
