@@ -139,7 +139,7 @@ all_machines() {
   is_self[localhost]=1
   is_self[127.0.0.1]=1
   is_self[::1]=1
-  is_self[$(hostname | tr '[:upper:]' '[:lower:]')]=1
+  is_self[$(uname -n | tr '[:upper:]' '[:lower:]')]=1
 
   read_tailnet
 

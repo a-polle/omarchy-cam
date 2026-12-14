@@ -37,6 +37,8 @@ with tempfile.TemporaryDirectory() as tmp:
             time.sleep(.05)
         raise AssertionError(status())
 
+    # Minimal Arch installs have coreutils but may lack inetutils.
+    helper("hostname", "exit 127")
     helper("omarchy-runs-tailscale", "exit 1")
     helper("pactl", "echo '[]'")
     helper("ffmpeg", """
@@ -74,7 +76,8 @@ exec "$APP" _stream video
     assert not status()["armed"]
     assert run("_stream","video",check=False).returncode
     assert run("watch","-oProxyCommand=bad",check=False).returncode
-    assert json.loads(run("devices","--json").stdout)[0]["name"] == "kitchen"
+    devices = json.loads(run("devices", "--json").stdout)
+    assert [d["name"] for d in devices] == ["kitchen", "studio"], devices
     for mic in ("","fake"):
         host = sp.Popen([app, "_serve",json.dumps(dict(camera="fake",microphone=mic,quality="auto"))],env=env)
         try:

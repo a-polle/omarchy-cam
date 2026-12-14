@@ -3,7 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 qt=/usr/lib/qt6
 mkdir -p build/imports/Cam
-"$qt/moc" --output-json $(pkg-config --cflags-only-I Qt6Quick mpv) src/player.h -o build/player-moc.cpp
+includes=$(pkg-config --cflags-only-I Qt6Quick mpv)
+read -r -a flags <<< "$includes"
+"$qt/moc" --output-json "${flags[@]}" src/player.h -o build/player-moc.cpp
 "$qt/qmltyperegistrar" --import-name Cam --major-version 1 --minor-version 0 \
   --generate-qmltypes build/imports/Cam/cam.qmltypes --foreign-types="$qt/metatypes/qt6quick_metatypes.json" \
   -o build/player-registration.cpp build/player-moc.cpp.json
