@@ -10,21 +10,63 @@ BarWidget {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
   readonly property string app: Quickshell.env("HOME") + "/.local/bin/omarchy-cam"
+  readonly property string socketPath: Quickshell.env("XDG_RUNTIME_DIR") + "/omarchy-cam.sock"
   property bool armed: false
   property bool streaming: false
+  property int retries: 0
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
-  Process {
-    id: monitor
-    command: [root.app, "_follow"]
-    running: true
-    stdout: SplitParser {
-      onRead: data => {
-        const status = JSON.parse(data)
-        root.armed = status.armed
-        root.streaming = status.streaming
+
+  // The service's socket exists only while the camera is armed. Watching its
+  // path needs no helper process, and unlike retrying the connection on a
+  // timer it logs nothing while the camera is off.
+  FileView {
+    id: socketFile
+    path: root.socketPath
+    watchChanges: true
+    printErrors: false
+    onFileChanged: {
+      root.retries = 0
+      reload()
+    }
+    onLoadFailed: function(error) {
+      if (error !== FileViewError.FileNotFound)
+        status.connected = true
+    }
+  }
+  Socket {
+    id: status
+    path: root.socketPath
+    onConnectionStateChanged: {
+      if (connected) {
+        root.retries = 0
+        write("follow\n")
+        flush()
+      } else {
+        root.armed = false
+        root.streaming = false
       }
     }
-    onExited: { root.streaming = false; root.armed = false }
+    // The socket file can appear a moment before the service accepts.
+    onError: function(error) {
+      if (!connected && root.retries < 3) {
+        root.retries++
+        retry.start()
+      }
+    }
+    parser: SplitParser {
+      onRead: data => {
+        if (!data.startsWith("{"))
+          return
+        const state = JSON.parse(data)
+        root.armed = state.armed
+        root.streaming = state.streaming
+      }
+    }
+  }
+  Timer {
+    id: retry
+    interval: 1000
+    onTriggered: socketFile.reload()
   }
   WidgetButton {
     id: button
