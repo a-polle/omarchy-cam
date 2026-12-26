@@ -89,6 +89,11 @@ static QJsonObject status() {
     return {{"armed", false}, {"streaming", false}};
 }
 
+static bool stopService() {
+    return QProcess::execute("systemctl", {"--user", "stop", "omarchy-cam.service"}) == 0 &&
+           !status()["armed"].toBool();
+}
+
 static int follow() {
     QFileSystemWatcher changes({qEnvironmentVariable("XDG_RUNTIME_DIR")});
     QLocalSocket s;
@@ -153,7 +158,7 @@ int cli(QStringList args) {
         return 0;
     }
     if (cmd == "--version")
-        return puts("omarchy-cam 0.1.0") < 0;
+        return puts("omarchy-cam " CAM_VERSION) < 0;
     if (cmd == "_follow")
         return follow();
     if (cmd == "_stream" && args.size() == 1)
@@ -202,8 +207,7 @@ int cli(QStringList args) {
         if (!status()["armed"].toBool() &&
             run("systemctl", {"--user", "is-active", "omarchy-cam.service"}) != "active")
             return output(status(), json);
-        if (QProcess::execute("systemctl", {"--user", "stop", "omarchy-cam.service"}) != 0 &&
-            status()["armed"].toBool())
+        if (!stopService())
             return fail("Cannot disarm camera");
         return output(status(), json);
     }
@@ -251,8 +255,11 @@ int cli(QStringList args) {
         return fail("Unable to start home camera service");
     for (int i = 0; i < 40 && !status()["armed"].toBool(); ++i)
         QThread::msleep(100);
-    if (!status()["armed"].toBool())
+    if (!status()["armed"].toBool()) {
+        if (!stopService())
+            return fail("Camera startup timed out. Could not confirm disarm. Check omarchy-cam status.");
         return fail("Camera service unavailable. Check journalctl --user -u omarchy-cam");
+    }
     if (lock) {
         QProcess lockScreen;
         lockScreen.start("omarchy-system-lock", QStringList{});
@@ -263,7 +270,8 @@ int cli(QStringList args) {
                 return output(status(), json);
             QThread::msleep(200);
         }
-        QProcess::execute("systemctl", {"--user", "stop", "omarchy-cam.service"});
+        if (!stopService())
+            return fail("Could not verify screen lock or disarm. Check omarchy-cam status now.");
         return fail("Could not verify screen lock. Camera disarmed.");
     }
     return output(status(), json);

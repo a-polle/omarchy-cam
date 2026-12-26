@@ -31,7 +31,7 @@ int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     std::setlocale(LC_NUMERIC, "C");
     app.setApplicationName("omarchy-cam");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationVersion(CAM_VERSION);
 
     // Matches the window to omarchy-cam.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers

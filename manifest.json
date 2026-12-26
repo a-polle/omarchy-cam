@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "alex.cam",
+  "name": "Omarchy Cam",
+  "version": "0.2.0",
+  "author": "a-polle",
+  "description": "Open the SSH camera viewer, see when this device is streaming and disarm it from the bar. Requires the companion app built from this repository.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {"barWidget": "BarWidget.qml"},
+  "barWidget": {
+    "displayName": "Omarchy Cam",
+    "description": "View remote cameras and control local sharing",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

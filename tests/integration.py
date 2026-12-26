@@ -39,6 +39,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Minimal Arch installs have coreutils but may lack inetutils.
     helper("hostname", "exit 127")
+    # Never contact the real user service. A successful stop command alone
+    # cannot confirm disarm if the host still reports that it is armed.
+    helper("systemctl", "exit 0")
     helper("omarchy-runs-tailscale", "exit 1")
     helper("pactl", "echo '[]'")
     helper("ffmpeg", """
@@ -78,13 +81,39 @@ exec "$APP" _stream video
     assert run("watch","-oProxyCommand=bad",check=False).returncode
     devices = json.loads(run("devices", "--json").stdout)
     assert [d["name"] for d in devices] == ["kitchen", "studio"], devices
+    # A matching SSH alias wins, offline and non-Linux peers stay hidden.
+    helper("omarchy-runs-tailscale", "exit 0")
+    helper("tailscale", """cat <<'JSON'
+{
+  "CurrentTailnet": {"MagicDNSEnabled": true},
+  "MagicDNSSuffix": "example.test",
+  "Self": {"DNSName": "viewer.example.test."},
+  "Peer": {
+    "1": {"DNSName": "kitchen.example.test.", "Online": true, "OS": "linux"},
+    "2": {"DNSName": "office.example.test.", "Online": true, "OS": "linux"},
+    "3": {"DNSName": "away.example.test.", "Online": false, "OS": "linux"},
+    "4": {"DNSName": "phone.example.test.", "Online": true, "OS": "android"}
+  }
+}
+JSON""")
+    (root / ".ssh/config").write_text("Host viewer kitchen studio away\n")
+    assert json.loads(run("devices", "--json").stdout) == [
+        {"name": "kitchen", "source": "tailnet"},
+        {"name": "office", "source": "tailnet"},
+        {"name": "studio", "source": "ssh"},
+    ]
+    helper("omarchy-runs-tailscale", "exit 1")
+    (root / ".ssh/config").write_text("Host kitchen studio\n")
     for mic in ("","fake"):
         host = sp.Popen([app, "_serve",json.dumps(dict(camera="fake",microphone=mic,quality="auto"))],env=env)
         try:
             wait("armed",True)
             if not mic:
+                assert b"Cannot disarm" in run("disarm", check=False).stderr
                 assert not (root/"requests").exists()
                 assert b"disabled" in rejected("both")
+                assert b"disabled" in rejected("audio")
+                assert not (root/"requests").exists()
             mode = "audio" if mic else "video"
             stream = sp.Popen([app,"_stream",mode],env=env,stdin=sp.PIPE,stdout=sp.PIPE)
             try:

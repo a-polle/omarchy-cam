@@ -27,7 +27,7 @@ ApplicationWindow {
     readonly property color tint: Qt.alpha(theme.foreground, 0.055)
     readonly property color dim: Qt.alpha(theme.foreground, 0.66)
     readonly property color edge: Qt.alpha(theme.foreground, 0.13)
-    readonly property bool rtl: Qt.application.layoutDirection === Qt.RightToLeft
+    readonly property bool rtl: Qt.locale(translator.language).textDirection === Qt.RightToLeft
 
     function view(mode: string) {
         if (home || !selected) return

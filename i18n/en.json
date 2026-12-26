@@ -1,0 +1,8 @@
+{
+  "off": "Disarmed · Click for devices · Right-click for local controls",
+  "armed": "Armed · Click for devices · Right-click to disarm",
+  "live": "Streaming · Right-click to stop and disarm",
+  "missing": "Build and install the companion app to use this widget.",
+  "instructions": "Installation guide",
+  "failed": "Could not disarm. Check This device in Omarchy Cam."
+}

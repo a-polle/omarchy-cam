@@ -6,7 +6,10 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 root="$HOME/.config/omarchy"
 mkdir -p "$root/extensions" "$root/plugins"
-cp -R "$HOME/.local/share/omarchy-cam/alex.cam" "$root/plugins/"
+# A marketplace install already owns its widget and tracks upstream with Git.
+if [[ ! -d "$root/plugins/alex.cam/.git" ]]; then
+  cp -R "$HOME/.local/share/omarchy-cam/alex.cam" "$root/plugins/"
+fi
 python3 - "$root/extensions/omarchy-menu.jsonc" <<'PY'
 import pathlib, shutil, sys, time
 p = pathlib.Path(sys.argv[1])
