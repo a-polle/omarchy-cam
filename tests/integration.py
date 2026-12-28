@@ -146,7 +146,7 @@ case "$*" in
     # Like systemd, return once the service is gone.
     pid=$(<"$HOME/host.pid")
     kill "$pid"
-    while [[ -e /proc/$pid && $(ps -o stat= -p "$pid") != Z* ]]; do sleep .05; done
+    while grep -q '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$pid/status" 2>/dev/null; do sleep .05; done
     ;;
 esac
 """)
