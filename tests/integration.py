@@ -1,6 +1,7 @@
 """Exercise the installed protocol without a camera, microphone, or SSH server."""
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -104,6 +105,97 @@ JSON""")
     ]
     helper("omarchy-runs-tailscale", "exit 1")
     (root / ".ssh/config").write_text("Host kitchen studio\n")
+    # A service that accepts but never answers may still hold the camera. Report
+    # it as armed, and never wait longer than the deadline.
+    stuck = socket.socket(socket.AF_UNIX)
+    stuck.bind(tmp + "/omarchy-cam.sock")
+    stuck.listen()
+    began = time.monotonic()
+    assert status() == {"armed": True, "streaming": False, "stalled": True}
+    assert time.monotonic() - began < 3
+    # Partial replies must not extend the deadline either.
+    drip = sp.Popen([app, "status", "--json"], env=env, stdout=sp.PIPE)
+    began = time.monotonic()
+    peers = [stuck.accept()[0] for _ in range(2)]
+    while drip.poll() is None and time.monotonic() - began < 6:
+        try:
+            peers[-1].send(b" ")
+        except OSError:
+            break
+        time.sleep(.2)
+    assert json.loads(drip.communicate(timeout=3)[0])["stalled"]
+    assert time.monotonic() - began < 3
+    for peer in peers:
+        peer.close()
+    stuck.close()
+    (root / "omarchy-cam.sock").unlink()
+
+    # Arm through a stand-in systemd whose lock check hangs. The camera must be
+    # disarmed again within the deadlines.
+    helper("pactl", """echo '[{"name":"fake","description":"Fake"}]'""")
+    helper("systemd-run", """
+while [[ $1 != -- ]]; do shift; done
+shift
+setsid "$@" >/dev/null 2>&1 &
+echo $! >"$HOME/host.pid"
+""")
+    helper("systemctl", """
+case "$*" in
+  *graphical-session.target*) echo active ;;
+  *stop*)
+    # Like systemd, return once the service is gone.
+    pid=$(<"$HOME/host.pid")
+    kill "$pid"
+    while [[ -e /proc/$pid && $(ps -o stat= -p "$pid") != Z* ]]; do sleep .05; done
+    ;;
+esac
+""")
+    helper("omarchy-system-lock", "exit 0")
+    helper("omarchy-hyprland-session-locked", "exec sleep 30")
+    began = time.monotonic()
+    armed = sp.run([app, "arm", "--audio", "--lock"], env=env, capture_output=True, timeout=25)
+    assert armed.returncode and b"Camera disarmed" in armed.stderr, armed
+    assert time.monotonic() - began < 12
+    assert not status()["armed"]
+    helper("pactl", "echo '[]'")
+    helper("systemctl", "exit 0")
+
+    # Clients that never send a request are dropped, and cannot fill the service.
+    host = sp.Popen([app, "_serve", json.dumps(dict(camera="fake",microphone="",quality="auto"))], env=env)
+    try:
+        wait("armed", True)
+        idle = []
+        for _ in range(40):
+            client = socket.socket(socket.AF_UNIX)
+            client.settimeout(5)
+            client.connect(tmp + "/omarchy-cam.sock")
+            idle.append(client)
+        time.sleep(.3)
+        fds = os.listdir(f"/proc/{host.pid}/fd")
+        assert len(fds) < 40, len(fds)
+        began = time.monotonic()
+        for client in idle:
+            try:
+                assert client.recv(1) == b""
+            except ConnectionResetError:
+                pass
+            client.close()
+        assert time.monotonic() - began < 4
+        assert "stalled" not in status()
+        # A follower stays connected past the request deadline.
+        follower = socket.socket(socket.AF_UNIX)
+        follower.connect(tmp + "/omarchy-cam.sock")
+        follower.sendall(b"follow\n")
+        assert json.loads(follower.recv(4096))["armed"]
+        follower.settimeout(2.5)
+        try:
+            assert follower.recv(1), "Follower was dropped"
+        except TimeoutError:
+            pass
+        follower.close()
+    finally:
+        host.terminate()
+        host.wait(3)
     for mic in ("","fake"):
         host = sp.Popen([app, "_serve",json.dumps(dict(camera="fake",microphone=mic,quality="auto"))],env=env)
         try:

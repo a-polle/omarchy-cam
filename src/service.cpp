@@ -111,6 +111,12 @@ QStringList capture(const QJsonObject &config, QString mode, bool hardware) {
     return args;
 }
 
+// Every client runs as this user, but a stuck one must not exhaust the service.
+constexpr int maxClients = 16;
+constexpr int requestTimeout = 2000;
+constexpr int closeTimeout = 2000;
+constexpr qint64 maxFollowerQueue = 64 * 1024;
+
 class Host : public QObject {
     QLocalServer server;
     QPointer<QLocalSocket> viewer;
@@ -122,18 +128,31 @@ class Host : public QObject {
     bool hardware = false, started = false;
     QByteArray errors;
 
+    QByteArray snapshot() const {
+        return QJsonDocument(QJsonObject{{"armed", true},
+                                         {"streaming", bool(viewer)},
+                                         {"mode", mode},
+                                         {"audioAllowed", !config["microphone"].toString().isEmpty()},
+                                         {"keepAwake", power.awake()},
+                                         {"quality", config["quality"]}})
+                   .toJson(QJsonDocument::Compact) +
+               '\n';
+    }
     void publish() {
-        auto data = QJsonDocument(QJsonObject{{"armed", true},
-                                              {"streaming", bool(viewer)},
-                                              {"mode", mode},
-                                              {"audioAllowed", !config["microphone"].toString().isEmpty()},
-                                              {"keepAwake", power.awake()},
-                                              {"quality", config["quality"]}})
-                        .toJson(QJsonDocument::Compact) +
-                    '\n';
-        for (auto s : findChildren<QLocalSocket *>(Qt::FindDirectChildrenOnly))
-            if (s->property("follow").toBool())
+        const auto data = snapshot();
+        for (auto s : findChildren<QLocalSocket *>(Qt::FindDirectChildrenOnly)) {
+            if (!s->property("follow").toBool())
+                continue;
+            if (s->bytesToWrite() > maxFollowerQueue)
+                s->abort();
+            else
                 s->write(data);
+        }
+    }
+    // Let queued bytes drain, but not forever when the client has stopped reading.
+    static void close(QLocalSocket *s) {
+        QTimer::singleShot(closeTimeout, s, [s] { s->abort(); });
+        s->disconnectFromServer();
     }
     void end(QString reason = {}) {
         if (!viewer)
@@ -146,7 +165,7 @@ class Host : public QObject {
             encoder.kill();
         if (!reason.isEmpty() && !started)
             s->write("ERROR " + reason.toUtf8().simplified() + "\n");
-        s->disconnectFromServer();
+        close(s);
         publish();
     }
     void start() {
@@ -154,6 +173,10 @@ class Host : public QObject {
         encoder.start("ffmpeg", capture(session, mode, hardware));
     }
     void accept(QLocalSocket *s) {
+        if (findChildren<QLocalSocket *>(Qt::FindDirectChildrenOnly).size() >= maxClients) {
+            connect(s, &QLocalSocket::disconnected, s, &QObject::deleteLater);
+            return s->abort();
+        }
         s->setParent(this);
         s->setReadBufferSize(128);
         connect(s, &QLocalSocket::disconnected, this, [this, s] {
@@ -161,25 +184,35 @@ class Host : public QObject {
                 end();
             s->deleteLater();
         });
+        QTimer::singleShot(requestTimeout, s, [s] {
+            if (!s->property("answered").toBool())
+                s->abort();
+        });
         connect(s, &QLocalSocket::readyRead, this, [this, s] {
             if (viewer == s) {
                 s->readAll();
                 expiry.start();
                 return;
             }
+            // One request per connection. Anything a follower or rejected client adds is dropped.
+            if (s->property("answered").toBool()) {
+                s->readAll();
+                return;
+            }
             if (!s->canReadLine())
                 return;
+            s->setProperty("answered", true);
             auto request = s->readLine().trimmed();
             if (request == "status" || request == "follow") {
-                s->setProperty("follow", true);
-                publish();
+                s->setProperty("follow", request == "follow");
+                s->write(snapshot());
                 if (request == "status")
-                    s->disconnectFromServer();
+                    close(s);
                 return;
             }
             auto reject = [s](QByteArray message) {
                 s->write("ERROR " + message + "\n");
-                s->disconnectFromServer();
+                close(s);
             };
             if (request != "audio" && request != "video" && request != "both")
                 return reject("Invalid mode");

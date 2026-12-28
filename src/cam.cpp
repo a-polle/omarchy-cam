@@ -1,5 +1,6 @@
 #include "cam.h"
 #include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileSystemWatcher>
@@ -28,6 +29,19 @@ static QByteArray run(QString cmd, QStringList args, int timeout = 4000) {
     if (!p.waitForFinished(timeout) || p.exitCode())
         return {};
     return p.readAllStandardOutput().trimmed();
+}
+
+// Exit code of a helper command, or -1 when it fails to start or misses its deadline.
+static int execute(QString cmd, QStringList args, int timeout) {
+    QProcess p;
+    p.setProcessChannelMode(QProcess::ForwardedChannels);
+    p.start(cmd, args);
+    if (!p.waitForFinished(timeout)) {
+        p.kill();
+        p.waitForFinished(500);
+        return -1;
+    }
+    return p.exitStatus() == QProcess::NormalExit ? p.exitCode() : -1;
 }
 
 static QString line(QString path) {
@@ -73,25 +87,48 @@ static QJsonObject inputs() {
     return {{"cameras", cameras}, {"microphones", microphones}};
 }
 
-static QJsonObject status() {
+// The whole exchange shares one deadline. A service that accepts the connection
+// without answering counts as armed, because it may still hold the devices.
+static QJsonObject status(int timeout = 1500) {
+    const QDeadlineTimer deadline(timeout);
     QLocalSocket s;
+    s.setReadBufferSize(4096);
     s.connectToServer(socketPath());
-    if (s.waitForConnected(500)) {
-        s.write("status\n");
-        s.flush();
-        while (s.canReadLine() || s.waitForReadyRead(1500)) {
-            if (!s.canReadLine())
-                continue;
-            auto data = s.readLine();
-            return QJsonDocument::fromJson(data).object();
-        }
+    if (!s.waitForConnected(qMin(timeout, 500)))
+        return {{"armed", false}, {"streaming", false}};
+    s.write("status\n");
+    s.flush();
+    while (!s.canReadLine() && !deadline.hasExpired())
+        if (!s.waitForReadyRead(deadline.remainingTime()))
+            break;
+    if (s.canReadLine()) {
+        const auto reply = QJsonDocument::fromJson(s.readLine()).object();
+        if (reply.contains("armed"))
+            return reply;
     }
-    return {{"armed", false}, {"streaming", false}};
+    return {{"armed", true}, {"streaming", false}, {"stalled", true}};
+}
+
+static bool ready() {
+    const auto now = status(500);
+    return now["armed"].toBool() && !now["stalled"].toBool();
 }
 
 static bool stopService() {
-    return QProcess::execute("systemctl", {"--user", "stop", "omarchy-cam.service"}) == 0 &&
-           !status()["armed"].toBool();
+    const QStringList unit{"omarchy-cam.service"};
+    int code = execute("systemctl", QStringList{"--user", "stop"} + unit, 6000);
+    if (code == -1) {
+        execute("systemctl", QStringList{"--user", "kill", "--signal=SIGKILL"} + unit, 2000);
+        code = execute("systemctl", QStringList{"--user", "stop"} + unit, 2000);
+    }
+    return code == 0 && !status()["armed"].toBool();
+}
+
+// Empty when systemd does not answer, so the caller cannot mistake that for stopped.
+static QByteArray serviceState() {
+    QProcess p;
+    p.start("systemctl", {"--user", "is-active", "omarchy-cam.service"});
+    return p.waitForFinished(2000) ? p.readAllStandardOutput().trimmed() : QByteArray();
 }
 
 static int follow() {
@@ -204,8 +241,8 @@ int cli(QStringList args) {
         return !missing.isEmpty();
     }
     if (cmd == "disarm") {
-        if (!status()["armed"].toBool() &&
-            run("systemctl", {"--user", "is-active", "omarchy-cam.service"}) != "active")
+        const auto state = serviceState();
+        if (!status()["armed"].toBool() && (state == "inactive" || state == "failed" || state == "unknown"))
             return output(status(), json);
         if (!stopService())
             return fail("Cannot disarm camera");
@@ -251,22 +288,24 @@ int cli(QStringList args) {
                        bin,
                        "_serve",
                        QString(QJsonDocument(config).toJson(QJsonDocument::Compact))};
-    if (QProcess::execute("systemd-run", launch) != 0)
+    if (execute("systemd-run", launch, 8000) != 0)
         return fail("Unable to start home camera service");
-    for (int i = 0; i < 40 && !status()["armed"].toBool(); ++i)
+    const QDeadlineTimer startup(6000);
+    bool armed = ready();
+    while (!armed && !startup.hasExpired()) {
         QThread::msleep(100);
-    if (!status()["armed"].toBool()) {
+        armed = ready();
+    }
+    if (!armed) {
         if (!stopService())
             return fail("Camera startup timed out. Could not confirm disarm. Check omarchy-cam status.");
         return fail("Camera service unavailable. Check journalctl --user -u omarchy-cam");
     }
     if (lock) {
-        QProcess lockScreen;
-        lockScreen.start("omarchy-system-lock", QStringList{});
-        if (!lockScreen.waitForFinished(6000))
-            lockScreen.kill();
-        for (int i = 0; i < 15; ++i) {
-            if (QProcess::execute("omarchy-hyprland-session-locked", {}) == 0)
+        execute("omarchy-system-lock", {}, 6000);
+        const QDeadlineTimer verify(5000);
+        while (!verify.hasExpired()) {
+            if (execute("omarchy-hyprland-session-locked", {}, qMin<qint64>(1500, verify.remainingTime())) == 0)
                 return output(status(), json);
             QThread::msleep(200);
         }
