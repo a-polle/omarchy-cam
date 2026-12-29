@@ -165,8 +165,10 @@ esac
     armed = sp.run([app, "arm", "--audio"], env=env, capture_output=True, timeout=25)
     assert armed.returncode and b"Unable to start" in armed.stderr, armed
     assert time.monotonic() - began < 14
+    # A finished process keeps an entry without a command line where nothing reaps it, as in a container.
     pid = (root / "host.pid").read_text().strip()
-    assert not status()["armed"] and not Path(f"/proc/{pid}/cmdline").exists(), "The service outlived a failed launch"
+    left = sp.run(["cat", f"/proc/{pid}/cmdline"], capture_output=True).stdout
+    assert not status()["armed"] and not left, "The service outlived a failed launch"
 
     # A launcher that fails before it starts anything leaves nothing to stop.
     helper("systemd-run", "exit 1")
