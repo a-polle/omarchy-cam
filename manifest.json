@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "alex.cam",
   "name": "Omarchy Cam",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "author": "a-polle",
   "description": "Open the SSH camera viewer, see when this device is streaming and disarm it from the bar. Requires the companion app built from this repository.",
   "kinds": ["bar-widget"],

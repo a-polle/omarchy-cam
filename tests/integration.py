@@ -143,10 +143,10 @@ echo $! >"$HOME/host.pid"
 case "$*" in
   *graphical-session.target*) echo active ;;
   *stop*)
-    # Like systemd, return once the service is gone.
+    # Like systemd, return once the service is gone, with all its threads: the last one closes the socket.
     pid=$(<"$HOME/host.pid")
     kill "$pid"
-    while grep -q '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$pid/status" 2>/dev/null; do sleep .05; done
+    while grep -qs '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$pid/task/"*/status; do sleep .05; done
     ;;
 esac
 """)
@@ -157,8 +157,55 @@ esac
     assert armed.returncode and b"Camera disarmed" in armed.stderr, armed
     assert time.monotonic() - began < 12
     assert not status()["armed"]
+
+    # The launcher starts the service but never returns. Arm must stop what it started.
+    start = (root / "systemd-run").read_text().split("set -eu\n", 1)[1]
+    helper("systemd-run", start + "exec sleep 30\n")
+    began = time.monotonic()
+    armed = sp.run([app, "arm", "--audio"], env=env, capture_output=True, timeout=25)
+    assert armed.returncode and b"Unable to start" in armed.stderr, armed
+    assert time.monotonic() - began < 14
+    pid = (root / "host.pid").read_text().strip()
+    assert not status()["armed"] and not Path(f"/proc/{pid}/cmdline").exists(), "The service outlived a failed launch"
+
+    # A launcher that fails before it starts anything leaves nothing to stop.
+    helper("systemd-run", "exit 1")
+    helper("systemctl", """
+case "$*" in
+  *graphical-session.target*) echo active ;;
+  *is-active*) echo inactive; exit 3 ;;
+  *) exit 5 ;;
+esac
+""")
+    armed = sp.run([app, "arm", "--audio"], env=env, capture_output=True, timeout=25)
+    assert armed.returncode and b"Unable to start" in armed.stderr, armed
     helper("pactl", "echo '[]'")
     helper("systemctl", "exit 0")
+
+    # A service nobody confirms, as when it starts after arm gave up, does not stream and ends.
+    late = json.dumps(dict(camera="fake", microphone="", quality="auto", confirm=True))
+    host = sp.Popen([app, "_serve", late], env=dict(env, OMARCHY_CAM_CONFIRM_MS="3000"))
+    try:
+        wait("armed", True)
+        assert b"still being armed" in rejected("video")
+        host.wait(6)
+        assert not status()["armed"]
+    finally:
+        host.kill()
+        host.wait()
+    # Once confirmed it stays.
+    host = sp.Popen([app, "_serve", late], env=dict(env, OMARCHY_CAM_CONFIRM_MS="2000"))
+    try:
+        wait("armed", True)
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(tmp + "/omarchy-cam.sock")
+            client.sendall(b"confirm\n")
+            assert json.loads(client.recv(4096))["armed"]
+        time.sleep(2.5)
+        assert host.poll() is None and status()["armed"]
+    finally:
+        host.terminate()
+        host.wait(3)
 
     # Clients that never send a request are dropped, and cannot fill the service.
     host = sp.Popen([app, "_serve", json.dumps(dict(camera="fake",microphone="",quality="auto"))], env=env)

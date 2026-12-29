@@ -116,13 +116,15 @@ constexpr int maxClients = 16;
 constexpr int requestTimeout = 2000;
 constexpr int closeTimeout = 2000;
 constexpr qint64 maxFollowerQueue = 64 * 1024;
+// Longer than arm takes at most to start the service, lock the screen and verify that.
+constexpr int confirmTimeout = 30000;
 
 class Host : public QObject {
     QLocalServer server;
     QPointer<QLocalSocket> viewer;
     QProcess encoder;
     QJsonObject config, session;
-    QTimer expiry;
+    QTimer expiry, unconfirmed;
     Power power;
     QString mode;
     bool hardware = false, started = false;
@@ -203,10 +205,12 @@ class Host : public QObject {
                 return;
             s->setProperty("answered", true);
             auto request = s->readLine().trimmed();
-            if (request == "status" || request == "follow") {
+            if (request == "confirm")
+                unconfirmed.stop();
+            if (request == "status" || request == "follow" || request == "confirm") {
                 s->setProperty("follow", request == "follow");
                 s->write(snapshot());
-                if (request == "status")
+                if (request != "follow")
                     close(s);
                 return;
             }
@@ -216,6 +220,8 @@ class Host : public QObject {
             };
             if (request != "audio" && request != "video" && request != "both")
                 return reject("Invalid mode");
+            if (unconfirmed.isActive())
+                return reject("Camera is still being armed. Try again in a moment");
             if (viewer || encoder.state() != QProcess::NotRunning)
                 return reject("Camera already in use");
             if (request != "video" && config["microphone"].toString().isEmpty())
@@ -238,6 +244,9 @@ class Host : public QObject {
         expiry.setSingleShot(true);
         expiry.setInterval(12000);
         connect(&expiry, &QTimer::timeout, this, [this] { end("Connection timed out"); });
+        connect(&unconfirmed, &QTimer::timeout, qApp, &QCoreApplication::quit);
+        if (config["confirm"].toBool())
+            unconfirmed.start(qEnvironmentVariableIntValue("OMARCHY_CAM_CONFIRM_MS") ?: confirmTimeout);
         connect(&power, &Power::changed, this, [this] { publish(); });
         connect(&server, &QLocalServer::newConnection, this, [this] {
             while (server.hasPendingConnections())
